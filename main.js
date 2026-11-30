@@ -1,9 +1,71 @@
-import { stdin as input, stdout as output } from 'node:process';
-import readline from 'node:readline/promises';
-import fs from "node:fs/promises";
-import os from "node:os";
 import { Worker } from "node:worker_threads";
-import puppeteer, { Page, Puppeteer } from "puppeteer";
+import 'dotenv/config';
+
+const {
+    CF_ACCOUNT_ID,
+    CF_DATABASE_ID,
+    CF_API_TOKEN,
+	MACHINE_ID,
+	WORKERS,
+	BATCH_SIZE
+} = process.env;
+	
+const API_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`;
+
+async function query(sql, params = []) {
+    const response = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${CF_API_TOKEN}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            sql,
+            params
+        })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+        throw new Error(
+            JSON.stringify(data.errors || data)
+        );
+    }
+
+    return data.result?.[0];
+}
+	
+const NUM_WORKER = [];
+
+async function loadWorkerProgress() {
+	for (let i = 0; i < WORKERS; i++) {
+
+		const result = await query(`
+			SELECT PROG
+			FROM progres
+			WHERE IDE = ? AND WORKER = ?
+			LIMIT 1
+		`, [MACHINE_ID, i]);
+
+		NUM_WORKER[i] = result.results.length > 0
+			? BigInt(result.results[0].PROG)
+			: 0n;
+	}
+
+	console.log('Worker progress berhasil dimuat:');
+
+	console.log(
+		NUM_WORKER.map((num, i) => ({
+			worker: i,
+			NUM: num
+		}))
+	);
+}
+
+console.log("Menunggu data worker ...");
+
+await loadWorkerProgress();
 
 let FOUND_ADDRS = [];
 
@@ -13,12 +75,6 @@ let TOTAL_FAIL = 0;
 let FOUND_IND = 0;
 
 const BAR_SIZE = 24;
-const MAX_WORKERS = 64;
-
-let IDNODE = 0;
-let NODE_INDEX = BigInt('0x1');
-let WORKERS = 16;
-let BATCH_SIZE = 1000;
 
 const RESET = '\x1b[0m';
 const BOLD = '\x1b[1m';
@@ -50,100 +106,9 @@ const COLORS = (() => {
     }
 
     return palette
-        .slice(0, MAX_WORKERS)
+        .slice(0, WORKERS)
         .map(color => `\x1b[38;5;${color}m`);
 })();
-
-async function getIndexUrl(id) {
-  
-  const url = "https://bnbcheck.xo.je/progres.php?id=" + id;
-  const browser = await puppeteer.launch({
-    headless: true,
-	args: [
-		'--no-sandbox',
-		'--disable-dev-shm-usage',
-		'--disable-gpu',
-		'--no-zygote'
-		]
-	});
-	
-	const page = await browser.newPage();
-	
-	await page.setJavaScriptEnabled(true);
-	
-	
-	
-  try{
-  
-    await page.goto(url,{
-      waitUntil: "domcontentloaded",
-      timeout: 60000
-    });
-	
-	 let data = await page.evaluate(() => {
-		return JSON.parse(document.body.innerText);
-	});
-
-	let NODE_INDEX = BigInt(data.progres);
-	
-	console.log("Data index terakhir : " + NODE_INDEX.toString(10));
-	
-	browser.close();
-
-  } catch(error){
-    console.error("Error : ", error.message);
-  } finally {
-	  browser.close();
-  }
-}
-
-const rl3 = readline.createInterface({ input, output });
-
-async function askenggineTASK() {
-    while (true) {
-        const answer = await rl3.question('Masukkan ID (1 - 20): ');
-        const count = Number(answer);
-
-        if (
-            Number.isInteger(count) &&
-            count >= 1 &&
-            count <= 20
-        ) {
-            rl3.close();
-            return count;
-        }
-
-        console.log('Input tidak valid! Masukkan angka antara 1-20');
-    }
-}
-
-//IDNODE = await askenggineTASK();
-
-//console.log("Menunggu Index Terakhir ... ");
-
-//await getIndexUrl(IDNODE);
-
-const rl = readline.createInterface({ input, output });
-
-async function askWorkerCount() {
-    while (true) {
-        const answer = await rl.question('Masukkan jumlah worker (1-16): ');
-        const count = Number(answer);
-
-        if (
-            Number.isInteger(count) &&
-            count >= 1 &&
-            count <= 64
-        ) {
-            rl.close();
-            return count;
-        }
-
-        console.log('Input tidak valid! Masukkan angka antara 1-16.');
-    }
-}
-
-//WORKERS = await askWorkerCount();
 
 const activities = [];
 
@@ -162,30 +127,6 @@ for (let i = 0; i < WORKERS; i++) {
 		}
 	);
 }
-
-
-const rl2 = readline.createInterface({ input, output });
-
-async function askWorkerTASK() {
-    while (true) {
-        const answer = await rl2.question('Masukkan jumlah address (10-1000): ');
-        const count = Number(answer);
-
-        if (
-            Number.isInteger(count) &&
-            count >= 10 &&
-            count <= 1000
-        ) {
-            rl2.close();
-            return count;
-        }
-
-        console.log('Input tidak valid! Masukkan angka antara 10-1000');
-    }
-}
-
-//BATCH_SIZE = await askWorkerTASK();
-
 
 
 function formatTime(seconds) {
@@ -306,8 +247,8 @@ for (let i = 0; i < WORKERS; i++) {
     {
       workerData: {
         workerId: i,
-		workerEId : IDNODE,
-		workerIndex : NODE_INDEX, 
+		workerEId : MACHINE_ID,
+		workerIndex : NUM_WORKER[i] ?? 0n, 
 		workerBatch : BATCH_SIZE
       }
     }
