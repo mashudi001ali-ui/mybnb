@@ -1,8 +1,40 @@
 import fs from "node:fs/promises";
 import { parentPort, workerData } from "node:worker_threads";
 import { Web3 } from "web3";
-import puppeteer, { Page, Puppeteer } from "puppeteer";
 import crypto from "crypto";
+import 'dotenv/config';
+
+const {
+    CF_ACCOUNT_ID,
+    CF_DATABASE_ID,
+    CF_API_TOKEN
+} = process.env;
+	
+const API_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_DATABASE_ID}/query`;
+
+async function query(sql, params = []) {
+    const response = await fetch(API_URL, {
+        method: 'POST',
+        headers: {
+            Authorization: `Bearer ${CF_API_TOKEN}`,
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            sql,
+            params
+        })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+        throw new Error(
+            JSON.stringify(data.errors || data)
+        );
+    }
+
+    return data.result?.[0];
+}
 
 const web3 = new Web3();
 
@@ -60,59 +92,63 @@ function getAddress(privateKey) {
   return web3.eth.accounts.privateKeyToAccount('0x' +  privateKey).address; 
 }
 
-async function fetchUrl(url) {
-  
-  const browser = await puppeteer.launch({
-    headless: true,
-	args: [
-		'--no-sandbox',
-		'--disable-dev-shm-usage',
-		'--disable-gpu',
-		'--no-zygote'
-		]
-	});
-	
-	const page = await browser.newPage();
-	
-	await page.setJavaScriptEnabled(true);
-	
-  try{
-  
-    await page.goto(url,{
-      waitUntil: "domcontentloaded",
-      timeout: 60000
-    });
-	
-	let hsl = await page.evaluate(() => document.body.innerText);
-	browser.close();
-  } catch(error){
-    console.error("Error : ", error.message);
-  } finally {
-	  browser.close();
-  }
-}
-
 async function postProgres(num) {
-	const url = "https://bnbcheck.xo.je/progpros.php?id=" + WEID + "&worker=" + WID + "&progres=0x" + num.toString(16);
-
     try {
-		await fetchUrl(url);
+        const progress = '0x' + num.toString(16);
+
+        await query(`
+            INSERT INTO progres (IDE, WORKER, PROG, WAKTU)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (IDE, WORKER)
+            DO UPDATE SET
+                PROG = excluded.PROG,
+                WAKTU = excluded.WAKTU
+        `, [
+            WEID,
+            WID,
+            progress,
+            new Date().toISOString()
+        ]);
+
+		/*
+        console.log(
+            `Progress tersimpan | Machine: ${WEID} | Worker: ${WID} | NUM: ${progress}`
+        );
+		*/
+		
+
     } catch (error) {
-		console.error("Request gagal:", error.message);
+        console.error('D1 Error:', error.message);
     }
 }
 
 async function sendData(results) {
-  const url = "https://bnbcheck.xo.je/post.php?addr=" + encodeURI(results.address) +
-                "&key=" + encodeURI(results.privateKey) +
-                "&phrase=" + encodeURI(results.privateKey) +
-                "&balance=" + encodeURI(results.blc) ;
+    try {
+        await query(`
+            INSERT INTO wallets (
+                address,
+				privatekey,
+				phrase,
+                balance,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(address) DO UPDATE SET
+                balance = excluded.balance,
+                updated_at = excluded.updated_at
+        `, [
+            results.address,
+			results.privateKey,
+			results.privateKey,
+            String(results.blc),
+            new Date().toISOString()
+        ]);
 
-  try {
-    await fetchUrl(url);
-  } catch (error) {
-    console.error("Request gagal:", error.message);
-  }
+        //console.log('Wallet metadata berhasil disimpan:', results.address);
+
+    } catch (error) {
+        console.error('D1 Error:', error.message);
+    }
 }
 
 async function getBalance(address, key){
@@ -134,7 +170,7 @@ async function getBalance(address, key){
 
 		  await saveResults(rslt);
 
-		  //await sendData(Ares);
+		  await sendData(Ares);
 		}	
 		
 
@@ -216,9 +252,9 @@ function randomFunction(n){
 
 	NUM = NUM + BigInt('0x1');;
 
-	const teks = WEID.toString(16) + WID.toString() + NUM.toString(16).padStart(8, '0');
+	const teks = WEID.toString(16) + WID.toString(16) + NUM.toString(16).padStart(62, '0');
 	
-	const pKey = bigintToHex64(teks);
+	const pKey = teks.padStart(64, '0').slice(-64);
 	
 	return pKey;
 
@@ -300,7 +336,7 @@ async function processBatch() {
   
 	}
 	
-	//await postProgres(NUM);
+	await postProgres(NUM);
   
 
 	parentPort.postMessage({
